@@ -2,6 +2,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { analyzeBundle } from './analysis.js';
 import { boundedFile, jsonBytes } from './input.js';
 import { documentHash, verifyHandover } from './review.js';
+import { buildVersionRecheck } from './version-recheck.js';
 
 export const PACKET_BYTES = 32 * 1024 * 1024;
 
@@ -28,6 +29,9 @@ export async function auditHandover(packetPath, bundlePath, expectedHash) {
     ['diagnostics', '取证诊断'],
     ['policy', '保护策略'],
   ];
+  if (recorded.versioning || replay.versioning) {
+    dimensions.push(['versioning', '版本切换归属']);
+  }
   for (const [key, label] of dimensions) {
     if (documentHash(recorded[key]) !== documentHash(replay[key])) {
       throw new Error(`移交包中的${label}与采集重放不符`);
@@ -36,10 +40,12 @@ export async function auditHandover(packetPath, bundlePath, expectedHash) {
   if (documentHash(recorded) !== documentHash(replay)) {
     throw new Error('案件分析与采集重放的格式或内容不符');
   }
+  const versionRecheck = buildVersionRecheck(recorded, replay);
   return {
     ...receipt,
     captureSha256: replay.coverage.sha256,
     manifestSha256: replay.manifestHash,
     replayedEvents: replay.coverage.events,
+    ...(versionRecheck === null ? {} : { versionRecheck }),
   };
 }

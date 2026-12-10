@@ -233,6 +233,7 @@ export function parseElf(bytes) {
   return {
     buildId,
     type: header.type === 3 ? 'ET_DYN' : 'ET_EXEC',
+    segments,
     lookup(fileOffset) {
       const matching = segments.filter((segment) =>
         fileOffset >= segment.offset && fileOffset < segment.endOffset);

@@ -104,6 +104,7 @@ export class CaseReview {
       caseId: this.#analysis.caseId,
       revision: this.revision,
       head: this.head,
+      versioning: this.#analysis.versioning ?? null,
       incidents: this.#analysis.incidents.map((incident) => ({
         ...incident,
         decision: this.#decisions.get(incident.sequence) ?? null,

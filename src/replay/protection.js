@@ -21,6 +21,7 @@ export class ProtectionReview {
   #recovery;
   #minimum;
   #recent = new Map();
+  #versionTrace = new Map();
   #lastGap;
   #active;
   #incidents = [];
@@ -34,15 +35,22 @@ export class ProtectionReview {
 
   sample(event, attribution) {
     this.#expire(event.tick);
-    if (attribution.status !== 'resolved') {
-      return;
+    if (attribution.status === 'resolved') {
+      const points = this.#recent.get(event.channel) ?? [];
+      points.push({ tick: event.tick, value: attribution });
+      if (points.length > this.#minimum) {
+        points.shift();
+      }
+      this.#recent.set(event.channel, points);
     }
-    const points = this.#recent.get(event.channel) ?? [];
-    points.push({ tick: event.tick, value: attribution });
-    if (points.length > this.#minimum) {
-      points.shift();
+    if (attribution.status === 'version-ambiguous') {
+      const points = this.#versionTrace.get(event.channel) ?? [];
+      points.push({ tick: event.tick, value: attribution });
+      if (points.length > this.#minimum) {
+        points.shift();
+      }
+      this.#versionTrace.set(event.channel, points);
     }
-    this.#recent.set(event.channel, points);
   }
 
   gap(event) {
@@ -82,6 +90,9 @@ export class ProtectionReview {
     const points = (this.#recent.get(channel) ?? [])
       .filter(({ tick }) => tick >= lower && tick <= event.tick)
       .map(({ value }) => value);
+    const ambiguous = (this.#versionTrace.get(channel) ?? [])
+      .filter(({ tick }) => tick >= lower && tick <= event.tick)
+      .map(({ value }) => value);
     const lookbackGap = this.#lastGap
       && (this.#lastGap.after === null || this.#lastGap.after >= lower);
     this.#active = {
@@ -94,6 +105,34 @@ export class ProtectionReview {
       evidence: points,
       lookbackGap: lookbackGap ? interval(this.#lastGap) : null,
       recoveryGap: null,
+      versioning: this.#versionVerdict(channel, points, ambiguous),
+    };
+  }
+
+  #versionVerdict(channel, evidence, ambiguous) {
+    if (ambiguous.length) {
+      return {
+        mode: 'switch',
+        slot: ambiguous[0].slot,
+        verdict: 'transition-ambiguous',
+        observations: ambiguous,
+      };
+    }
+    const versioned = evidence.filter((point) => point.revision !== undefined);
+    if (!versioned.length) {
+      return null;
+    }
+    const first = versioned[0];
+    return {
+      mode: 'switch',
+      slot: first.slot,
+      verdict: 'proven',
+      phase: first.versionPhase ?? 'initial',
+      revision: first.revision,
+      image: first.image,
+      buildId: first.buildId,
+      imageHash: first.imageHash,
+      observations: [],
     };
   }
 
@@ -120,6 +159,9 @@ export class ProtectionReview {
     }
     if (incident.recoveryGap) {
       reasons.push('recovery-gap');
+    }
+    if (incident.versioning?.verdict === 'transition-ambiguous') {
+      reasons.push('version-transition');
     }
     if (outcome !== 'verified-event') {
       reasons.push(outcome);

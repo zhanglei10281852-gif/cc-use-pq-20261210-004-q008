@@ -75,6 +75,34 @@ const definitions = [
     write: (bytes, event) => bytes.writeUInt32LE(event.tripSequence, 0),
     validate: ({ tripSequence }) => tripSequence > 0,
   },
+  {
+    tag: 6,
+    kind: 'switch',
+    size: 4,
+    read: (bytes) => ({
+      slot: bytes.readUInt16LE(0),
+      imageOrdinal: bytes.readUInt16LE(2),
+    }),
+    write: (bytes, event) => {
+      bytes.writeUInt16LE(event.slot, 0);
+      bytes.writeUInt16LE(event.imageOrdinal, 2);
+    },
+    validate: ({ slot, imageOrdinal }) => slot > 0 && imageOrdinal > 0,
+  },
+  {
+    tag: 7,
+    kind: 'rollback',
+    size: 4,
+    read: (bytes) => ({
+      slot: bytes.readUInt16LE(0),
+      imageOrdinal: bytes.readUInt16LE(2),
+    }),
+    write: (bytes, event) => {
+      bytes.writeUInt16LE(event.slot, 0);
+      bytes.writeUInt16LE(event.imageOrdinal, 2);
+    },
+    validate: ({ slot, imageOrdinal }) => slot > 0 && imageOrdinal > 0,
+  },
 ];
 
 const byTag = new Map(definitions.map((definition) => [definition.tag, definition]));

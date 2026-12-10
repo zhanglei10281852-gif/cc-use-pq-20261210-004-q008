@@ -6,6 +6,7 @@ import { join } from 'node:path';
 const MANIFEST_LIMIT = 96 * 1024;
 const SAFE_FILE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/;
 const SAFE_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const REVISION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const BUILD_ID = /^(?:[0-9a-f]{2}){4,64}$/;
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
@@ -19,6 +20,19 @@ export function fields(object, names, context) {
   const keys = Object.keys(object);
   if (keys.length !== names.length || names.some((key) => !Object.hasOwn(object, key))) {
     throw new Error(`${context} 字段与协议不一致`);
+  }
+}
+
+// Presence-only check for protocols that gain optional sections while keeping
+// the exact required contract.
+export function requiredFields(object, names, context) {
+  if (!object || typeof object !== 'object' || Array.isArray(object)) {
+    throw new Error(`${context} 必须为对象`);
+  }
+  for (const key of names) {
+    if (!Object.hasOwn(object, key)) {
+      throw new Error(`${context} 缺少字段 ${key}`);
+    }
   }
 }
 
@@ -95,7 +109,11 @@ export function jsonBytes(bytes, context) {
 }
 
 export function parseManifest(value) {
-  fields(value, ['schema', 'caseId', 'station', 'session', 'capture', 'images', 'policy'], '采集声明');
+  const topLevel = ['schema', 'caseId', 'station', 'session', 'capture', 'images', 'policy'];
+  requiredFields(value, topLevel, '采集声明');
+  if (Object.keys(value).some((key) => !topLevel.includes(key) && key !== 'versioning')) {
+    throw new Error('采集声明字段与协议不一致');
+  }
   if (value.schema !== 1) {
     throw new Error('不支持的采集声明版本');
   }
@@ -118,24 +136,62 @@ export function parseManifest(value) {
   if (!Array.isArray(images) || images.length > 32) {
     throw new Error('映像声明最多允许 32 项');
   }
-  const slots = new Set();
+  const slotCounts = new Map();
+  const imageIdentities = new Set();
   const files = new Set(['manifest.json', capture.file.toLowerCase()]);
   if (files.size !== 2) {
     throw new Error('采集文件与声明文件不能同名');
   }
   for (const image of images) {
-    fields(image, ['slot', 'name', 'file', 'sha256', 'buildId'], '映像声明');
+    requiredFields(image, ['slot', 'name', 'file', 'sha256', 'buildId'], '映像声明');
+    if (Object.keys(image).some((key) =>
+      !['slot', 'name', 'file', 'sha256', 'buildId', 'revision'].includes(key))) {
+      throw new Error('映像声明字段与协议不一致');
+    }
     integer(image.slot, 1, 0xffff, '映像槽');
     identifier(image.name, '映像名称');
     filename(image.file, '映像文件');
     matchingText(image.sha256, SHA256, '映像摘要');
     matchingText(image.buildId, BUILD_ID, 'GNU build-id');
-    const key = image.file.toLowerCase();
-    if (slots.has(image.slot) || files.has(key)) {
-      throw new Error('映像槽或文件名重复');
+    if (image.revision !== undefined) {
+      matchingText(image.revision, REVISION, '映像版本标识');
     }
-    slots.add(image.slot);
+    const key = image.file.toLowerCase();
+    const identity = `${image.slot}\u0000${image.sha256}`;
+    if (imageIdentities.has(identity) || files.has(key)) {
+      throw new Error('映像版本身份或文件名重复');
+    }
+    imageIdentities.add(identity);
     files.add(key);
+    slotCounts.set(image.slot, (slotCounts.get(image.slot) ?? 0) + 1);
+  }
+  const multiVersionSlots = [...slotCounts.entries()].filter(([, count]) => count > 1)
+    .map(([slot]) => slot);
+  if (multiVersionSlots.length) {
+    if (!value.versioning) {
+      throw new Error('同一映像槽声明多个已批准版本时必须提供 versioning 切换声明');
+    }
+    const versioning = value.versioning;
+    fields(versioning, ['slot', 'initialRevision'], '版本切换声明');
+    integer(versioning.slot, 1, 0xffff, '版本切换槽');
+    matchingText(versioning.initialRevision, REVISION, '初始版本标识');
+    if (!multiVersionSlots.includes(versioning.slot)) {
+      throw new Error('版本切换声明的槽位没有多个已批准映像');
+    }
+    const slotImages = images.filter((image) => image.slot === versioning.slot);
+    if (slotImages.some((image) => !image.revision)) {
+      throw new Error('多版本槽位的每个映像都必须声明 revision');
+    }
+    if (!slotImages.some((image) => image.revision === versioning.initialRevision)) {
+      throw new Error('版本切换的初始版本未对应已批准映像');
+    }
+    for (const slot of multiVersionSlots) {
+      if (slot !== versioning.slot) {
+        throw new Error('单案只支持一个可切换映像槽的版本切换记录');
+      }
+    }
+  } else if (value.versioning !== undefined) {
+    throw new Error('versioning 声明要求同一槽位存在多个已批准映像');
   }
   return value;
 }
